@@ -1,25 +1,3 @@
-// Toggle Crypto modal
-const cryptoTipBtn = document.getElementById('cryptoTipBtn');
-const cryptoModal = document.getElementById('cryptoModal');
-
-if (cryptoTipBtn && cryptoModal) {
-  cryptoTipBtn.addEventListener('click', () => {
-    cryptoModal.classList.toggle('hidden');
-  });
-}
-
-// Copy address utility
-function copyAddress(id) {
-  const el = document.getElementById(id);
-  if (!el) return;
-  const text = el.innerText.trim();
-  navigator.clipboard.writeText(text).then(() => {
-    showToast(`Copied ${id.replace('Address', '').toUpperCase()} address to clipboard!`);
-  }).catch(() => {
-    showToast('Failed to copy. Please copy manually.');
-  });
-}
-
 // Download button notification handler
 document.querySelectorAll('.download-btn').forEach(btn => {
   btn.addEventListener('click', (e) => {

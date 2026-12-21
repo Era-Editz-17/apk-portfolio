@@ -168,14 +168,33 @@ function renderRouting() {
   renderMessages();
 }
 
+function getActiveModel() {
+  return state.models.find((m) => m.id === state.selectedModel) || CURATED_MODELS[0];
+}
+
 function updateActiveModelLabel() {
-  const model = state.models.find((m) => m.id === state.selectedModel) || CURATED_MODELS[0];
-  $('active-model-label').textContent = model.displayName;
+  $('active-model-label').textContent = getActiveModel().displayName;
 }
 
 function renderCapabilities() {
-  $('pill-thinking').classList.toggle('active', state.thinking);
-  $('pill-search').classList.toggle('active', state.search);
+  const model = getActiveModel();
+  const isGemma = model.id.toLowerCase().includes('gemma');
+  const thinkingSupported = !isGemma && !!model.supportsThinking;
+  const searchSupported = !isGemma && !!model.supportsSearch;
+
+  const thinkingPill = $('pill-thinking');
+  thinkingPill.disabled = !thinkingSupported;
+  thinkingPill.classList.toggle('active', thinkingSupported && state.thinking);
+  thinkingPill.title = thinkingSupported
+    ? 'Toggle Thinking traces'
+    : `Thinking is not supported on ${model.displayName}`;
+
+  const searchPill = $('pill-search');
+  searchPill.disabled = !searchSupported;
+  searchPill.classList.toggle('active', searchSupported && state.search);
+  searchPill.title = searchSupported
+    ? 'Toggle Google Search grounding'
+    : 'Google Search grounding is supported on Gemini 2.5 models';
 }
 
 // iOS Safari Standalone Detection
@@ -308,7 +327,10 @@ async function verifyAndRefreshModels(apiKey, silent = false) {
       localStorage.setItem(LS_MODEL, match.id);
     }
   }
-  if (!silent) updateActiveModelLabel();
+  if (!silent) {
+    updateActiveModelLabel();
+    renderCapabilities();
+  }
   return state.models.length;
 }
 
@@ -646,6 +668,7 @@ function renderConversations() {
         state.selectedModel = c.modelId;
         localStorage.setItem(LS_MODEL, c.modelId);
         updateActiveModelLabel();
+        renderCapabilities();
       }
       if (state.user && db) {
         subscribeMessages(state.user.uid, c.id);
@@ -870,14 +893,176 @@ $('btn-svg-reset').onclick = () => {
 $('btn-svg-close').onclick = () => $('modal-svg').classList.add('hidden');
 
 // Render Messages
-function renderMessages(streamingTurn = null) {
+let streamRafId = null;
+let pendingStreamTurn = null;
+let streamingBubbleEl = null;
+
+function isNearBottom(el, threshold = 120) {
+  return el.scrollHeight - el.scrollTop - el.clientHeight <= threshold;
+}
+
+function buildModelMessageEl(m) {
+  const bubble = document.createElement('div');
+  bubble.className = 'glass msg-model';
+  if (m.isStreaming) bubble.dataset.streaming = '1';
+
+  const modelName = (state.models.find((x) => x.id === m.modelId) || CURATED_MODELS[0]).displayName;
+  const head = document.createElement('div');
+  head.className = 'msg-header';
+  head.textContent = `✦ ${modelName}${m.isStreaming ? ' • Streaming' : ''}`;
+  bubble.appendChild(head);
+
+  if (m.thoughtSummary) {
+    const th = document.createElement('details');
+    th.className = 'thought-box';
+    if (m.isStreaming && !m.text) th.open = true;
+    th.innerHTML = `<summary style="cursor:pointer; font-weight:700; color:var(--accent-2);">🧠 Thought Process</summary><div class="thought-content" style="margin-top:6px; white-space:pre-wrap;">${escapeHtml(m.thoughtSummary)}</div>`;
+    bubble.appendChild(th);
+  }
+
+  const body = document.createElement('div');
+  body.className = 'msg-body';
+  if (m.text) {
+    renderRichMarkdownInto(body, m.text);
+  } else if (m.isStreaming) {
+    body.innerHTML = '<span class="muted-copy">Synthesizing response...</span>';
+  }
+  bubble.appendChild(body);
+
+  if (m.citations && m.citations.length) {
+    bubble.appendChild(buildCitationsEl(m.citations));
+  }
+
+  if (!m.isStreaming && m.text) {
+    const actions = document.createElement('div');
+    actions.style.display = 'flex';
+    actions.style.gap = '8px';
+    const copyBtn = document.createElement('button');
+    copyBtn.className = 'btn-text';
+    copyBtn.textContent = '📋 Copy';
+    copyBtn.onclick = () => {
+      navigator.clipboard?.writeText(m.text);
+      copyBtn.textContent = '✓ Copied';
+    };
+    const speakBtn = document.createElement('button');
+    speakBtn.className = 'btn-text';
+    speakBtn.textContent = '🔊 Read';
+    speakBtn.onclick = () => {
+      if (!('speechSynthesis' in window)) return;
+      window.speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(m.text.replace(/```[\s\S]*?```/g, 'Diagram omitted.'));
+      window.speechSynthesis.speak(u);
+    };
+    actions.appendChild(copyBtn);
+    actions.appendChild(speakBtn);
+    bubble.appendChild(actions);
+  }
+  return bubble;
+}
+
+function buildCitationsEl(citations) {
+  const cites = document.createElement('div');
+  cites.className = 'msg-citations';
+  cites.style.display = 'flex';
+  cites.style.flexWrap = 'wrap';
+  cites.style.gap = '6px';
+  citations.forEach((c) => {
+    const a = document.createElement('a');
+    a.href = c.uri;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    a.className = 'glass-pill';
+    a.style.padding = '5px 10px';
+    a.style.fontSize = '0.75rem';
+    a.style.textDecoration = 'none';
+    a.style.color = 'var(--text-primary)';
+    a.textContent = `🌐 ${(c.title || c.uri).slice(0, 34)}`;
+    cites.appendChild(a);
+  });
+  return cites;
+}
+
+function cancelPendingStreamRender() {
+  if (streamRafId !== null) {
+    cancelAnimationFrame(streamRafId);
+    streamRafId = null;
+  }
+  pendingStreamTurn = null;
+}
+
+function updateStreamingBubble(streamingTurn) {
+  const container = $('messages-inner');
+  const sc = $('messages-scroll');
+  const shouldScroll = isNearBottom(sc);
+
+  const welcome = container.querySelector('.empty-welcome');
+  if (welcome) welcome.remove();
+
+  if (!streamingBubbleEl || !container.contains(streamingBubbleEl)) {
+    streamingBubbleEl = buildModelMessageEl(streamingTurn);
+    container.appendChild(streamingBubbleEl);
+  } else {
+    const existingThought = streamingBubbleEl.querySelector('.thought-box');
+    const wasThoughtOpen = existingThought ? existingThought.open : null;
+    const thoughtContent = streamingBubbleEl.querySelector('.thought-content');
+
+    if (streamingTurn.thoughtSummary) {
+      if (!existingThought) {
+        const th = document.createElement('details');
+        th.className = 'thought-box';
+        th.open = !streamingTurn.text;
+        th.innerHTML = `<summary style="cursor:pointer; font-weight:700; color:var(--accent-2);">🧠 Thought Process</summary><div class="thought-content" style="margin-top:6px; white-space:pre-wrap;"></div>`;
+        th.querySelector('.thought-content').textContent = streamingTurn.thoughtSummary;
+        const body = streamingBubbleEl.querySelector('.msg-body');
+        streamingBubbleEl.insertBefore(th, body);
+      } else {
+        if (thoughtContent) thoughtContent.textContent = streamingTurn.thoughtSummary;
+        if (wasThoughtOpen !== null) existingThought.open = wasThoughtOpen;
+      }
+    }
+
+    const body = streamingBubbleEl.querySelector('.msg-body');
+    if (body) {
+      if (streamingTurn.text) {
+        renderRichMarkdownInto(body, streamingTurn.text);
+      } else {
+        body.innerHTML = '<span class="muted-copy">Synthesizing response...</span>';
+      }
+    }
+
+    const existingCites = streamingBubbleEl.querySelector('.msg-citations');
+    if (streamingTurn.citations && streamingTurn.citations.length) {
+      const nextCites = buildCitationsEl(streamingTurn.citations);
+      if (existingCites) existingCites.replaceWith(nextCites);
+      else streamingBubbleEl.appendChild(nextCites);
+    }
+  }
+
+  if (shouldScroll) sc.scrollTop = sc.scrollHeight;
+}
+
+function scheduleStreamingUpdate(streamingTurn) {
+  pendingStreamTurn = streamingTurn;
+  if (streamRafId !== null) return;
+  streamRafId = requestAnimationFrame(() => {
+    streamRafId = null;
+    if (pendingStreamTurn) {
+      const turn = pendingStreamTurn;
+      pendingStreamTurn = null;
+      updateStreamingBubble(turn);
+    }
+  });
+}
+
+function renderMessages() {
+  cancelPendingStreamRender();
+  streamingBubbleEl = null;
+
   const container = $('messages-inner');
   container.innerHTML = '';
-  const all = [...state.messages];
-  if (streamingTurn) all.push(streamingTurn);
 
-  if (!all.length) {
-    const model = state.models.find((m) => m.id === state.selectedModel) || CURATED_MODELS[0];
+  if (!state.messages.length) {
+    const model = getActiveModel();
     const welcome = document.createElement('div');
     welcome.className = 'empty-welcome';
     welcome.innerHTML = `<img src="./assets/icon-512.png" alt="NEXORA" class="emblem" style="width:84px; height:84px;" />
@@ -901,7 +1086,7 @@ function renderMessages(streamingTurn = null) {
     return;
   }
 
-  all.forEach((m) => {
+  state.messages.forEach((m) => {
     if (m.role === 'user') {
       const wrap = document.createElement('div');
       wrap.className = 'msg-user-wrap';
@@ -911,77 +1096,7 @@ function renderMessages(streamingTurn = null) {
       wrap.appendChild(bubble);
       container.appendChild(wrap);
     } else {
-      const bubble = document.createElement('div');
-      bubble.className = 'glass msg-model';
-      const modelName = (state.models.find((x) => x.id === m.modelId) || CURATED_MODELS[0]).displayName;
-      const head = document.createElement('div');
-      head.className = 'msg-header';
-      head.textContent = `✦ ${modelName}${m.isStreaming ? ' • Streaming' : ''}`;
-      bubble.appendChild(head);
-
-      if (m.thoughtSummary) {
-        const th = document.createElement('details');
-        th.className = 'thought-box';
-        if (m.isStreaming && !m.text) th.open = true;
-        th.innerHTML = `<summary style="cursor:pointer; font-weight:700; color:var(--accent-2);">🧠 Thought Process</summary><div style="margin-top:6px; white-space:pre-wrap;">${escapeHtml(m.thoughtSummary)}</div>`;
-        bubble.appendChild(th);
-      }
-
-      const body = document.createElement('div');
-      body.className = 'msg-body';
-      if (m.text) {
-        renderRichMarkdownInto(body, m.text);
-      } else if (m.isStreaming) {
-        body.innerHTML = '<span class="muted-copy">Synthesizing response...</span>';
-      }
-      bubble.appendChild(body);
-
-      if (m.citations && m.citations.length) {
-        const cites = document.createElement('div');
-        cites.style.display = 'flex';
-        cites.style.flexWrap = 'wrap';
-        cites.style.gap = '6px';
-        m.citations.forEach((c) => {
-          const a = document.createElement('a');
-          a.href = c.uri;
-          a.target = '_blank';
-          a.rel = 'noopener noreferrer';
-          a.className = 'glass-pill';
-          a.style.padding = '5px 10px';
-          a.style.fontSize = '0.75rem';
-          a.style.textDecoration = 'none';
-          a.style.color = 'var(--text-primary)';
-          a.textContent = `🌐 ${(c.title || c.uri).slice(0, 34)}`;
-          cites.appendChild(a);
-        });
-        bubble.appendChild(cites);
-      }
-
-      if (!m.isStreaming && m.text) {
-        const actions = document.createElement('div');
-        actions.style.display = 'flex';
-        actions.style.gap = '8px';
-        const copyBtn = document.createElement('button');
-        copyBtn.className = 'btn-text';
-        copyBtn.textContent = '📋 Copy';
-        copyBtn.onclick = () => {
-          navigator.clipboard?.writeText(m.text);
-          copyBtn.textContent = '✓ Copied';
-        };
-        const speakBtn = document.createElement('button');
-        speakBtn.className = 'btn-text';
-        speakBtn.textContent = '🔊 Read';
-        speakBtn.onclick = () => {
-          if (!('speechSynthesis' in window)) return;
-          window.speechSynthesis.cancel();
-          const u = new SpeechSynthesisUtterance(m.text.replace(/```[\s\S]*?```/g, 'Diagram omitted.'));
-          window.speechSynthesis.speak(u);
-        };
-        actions.appendChild(copyBtn);
-        actions.appendChild(speakBtn);
-        bubble.appendChild(actions);
-      }
-      container.appendChild(bubble);
+      container.appendChild(buildModelMessageEl(m));
     }
   });
 
@@ -1074,7 +1189,7 @@ async function sendPrompt() {
   let textBuf = '';
   let thoughtBuf = '';
   let citations = [];
-  const updateLive = () => renderMessages({
+  const makeTurn = () => ({
     role: 'model',
     text: textBuf,
     thoughtSummary: thoughtBuf,
@@ -1082,22 +1197,23 @@ async function sendPrompt() {
     citations,
     isStreaming: true,
   });
-  updateLive();
+  updateStreamingBubble(makeTurn());
 
   try {
     const isGemma = modelId.toLowerCase().includes('gemma');
-    const attachTools = state.search && !isGemma && (modelId.includes('2.5') || modelId.includes('gemini-2'));
+    const attachTools = state.search && !isGemma && !!modelObj.supportsSearch;
     await runGeminiSse(modelId, modelObj, historySnapshot, prompt, attachments, attachTools, (evt) => {
       if (evt.thought) thoughtBuf += evt.thought;
       if (evt.text) textBuf += evt.text;
       if (evt.citations) citations = evt.citations;
-      updateLive();
+      scheduleStreamingUpdate(makeTurn());
     });
   } catch (err) {
     if (err.name !== 'AbortError') {
       textBuf += `\n\n**Error:** ${err.message}`;
     }
   } finally {
+    cancelPendingStreamRender();
     state.streaming = false;
     $('btn-send').textContent = '↑';
     $('btn-send').classList.remove('stop');
@@ -1256,6 +1372,7 @@ $('btn-model-picker').onclick = () => {
       state.selectedModel = m.id;
       localStorage.setItem(LS_MODEL, m.id);
       updateActiveModelLabel();
+      renderCapabilities();
       $('modal-models').classList.add('hidden');
     };
     list.appendChild(card);

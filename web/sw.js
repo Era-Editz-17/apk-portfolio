@@ -1,4 +1,4 @@
-const CACHE_NAME = 'nexora-ios-pwa-v1';
+const CACHE_NAME = 'nexora-ios-pwa-v2';
 const APP_SHELL = [
   './',
   './index.html',
@@ -12,7 +12,17 @@ const APP_SHELL = [
   './assets/katex/auto-render.min.js',
   './assets/katex/fonts/NotoSansSinhala.ttf',
   './assets/katex/fonts/Inter.ttf',
-  './assets/katex/fonts/JetBrainsMono.ttf'
+  './assets/katex/fonts/JetBrainsMono.ttf',
+  './assets/katex/fonts/KaTeX_AMS-Regular.woff2',
+  './assets/katex/fonts/KaTeX_Main-Bold.woff2',
+  './assets/katex/fonts/KaTeX_Main-Italic.woff2',
+  './assets/katex/fonts/KaTeX_Main-Regular.woff2',
+  './assets/katex/fonts/KaTeX_Math-Italic.woff2',
+  './assets/katex/fonts/KaTeX_Size1-Regular.woff2',
+  './assets/katex/fonts/KaTeX_Size2-Regular.woff2',
+  './assets/katex/fonts/KaTeX_Size3-Regular.woff2',
+  './assets/katex/fonts/KaTeX_Size4-Regular.woff2',
+  './assets/katex/fonts/KaTeX_Typewriter-Regular.woff2'
 ];
 
 self.addEventListener('install', (event) => {
@@ -34,16 +44,34 @@ self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   if (url.origin !== self.location.origin) return;
 
+  const isStaticAsset = url.pathname.includes('/assets/');
+
+  if (isStaticAsset) {
+    event.respondWith(
+      caches.match(event.request).then((cached) => {
+        if (cached) return cached;
+        return fetch(event.request).then((res) => {
+          if (res && res.status === 200) {
+            const clone = res.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+          }
+          return res;
+        });
+      })
+    );
+    return;
+  }
+
+  // Network-first for HTML/JS/CSS/manifest so deployed updates appear immediately
   event.respondWith(
-    caches.match(event.request).then((cached) => {
-      if (cached) return cached;
-      return fetch(event.request).then((res) => {
+    fetch(event.request)
+      .then((res) => {
         if (res && res.status === 200) {
           const clone = res.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
         }
         return res;
-      });
-    })
+      })
+      .catch(() => caches.match(event.request).then((cached) => cached || caches.match('./index.html')))
   );
 });
