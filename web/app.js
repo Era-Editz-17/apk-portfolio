@@ -173,7 +173,12 @@ function getActiveModel() {
 }
 
 function updateActiveModelLabel() {
-  $('active-model-label').textContent = getActiveModel().displayName;
+  const model = getActiveModel();
+  $('active-model-label').textContent = model.displayName;
+  const welcomeSub = $('welcome-model-subtitle');
+  if (welcomeSub) {
+    welcomeSub.textContent = `Powered by ${model.displayName} • Free-Tier Active`;
+  }
 }
 
 function renderCapabilities() {
@@ -1069,7 +1074,7 @@ function renderMessages() {
       <h2 class="brand-title" style="font-size:1.85rem;">NEXORA</h2>
       <div class="brand-tagline">THINK. SOLVE. MASTER.</div>
       <div class="brand-subjects">COMBINED MATHEMATICS • PHYSICS • CHEMISTRY.</div>
-      <p class="muted-copy" style="font-size:0.82rem; margin-top:8px;">Powered by ${escapeHtml(model.displayName)} • Free-Tier Active</p>
+      <p id="welcome-model-subtitle" class="muted-copy" style="font-size:0.82rem; margin-top:8px;">Powered by ${escapeHtml(model.displayName)} • Free-Tier Active</p>
       <div class="starter-grid"></div>`;
     const grid = welcome.querySelector('.starter-grid');
     STARTER_PROMPTS.forEach((p) => {
