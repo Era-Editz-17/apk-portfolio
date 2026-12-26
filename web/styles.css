@@ -719,11 +719,6 @@ html, body {
   background: rgba(56, 189, 248, 0.14);
 }
 
-.cap-pill:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
 /* Modals */
 .modal-backdrop {
   position: fixed;
@@ -803,4 +798,9 @@ html, body {
   opacity: 1;
   transform: translateX(-50%) translateY(0);
   pointer-events: auto;
+}
+
+.cap-pill:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }

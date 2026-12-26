@@ -1,4 +1,4 @@
-const CACHE_NAME = 'nexora-ios-pwa-v2';
+const CACHE_NAME = 'nexora-ios-pwa-v3';
 const APP_SHELL = [
   './',
   './index.html',
@@ -44,9 +44,8 @@ self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   if (url.origin !== self.location.origin) return;
 
-  const isStaticAsset = url.pathname.includes('/assets/');
-
-  if (isStaticAsset) {
+  // Cache-first for static assets (fonts, KaTeX bundles, icons)
+  if (url.pathname.includes('/assets/')) {
     event.respondWith(
       caches.match(event.request).then((cached) => {
         if (cached) return cached;

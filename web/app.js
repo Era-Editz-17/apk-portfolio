@@ -12,6 +12,7 @@ import {
   getFirestore,
   collection,
   doc,
+  getDoc,
   setDoc,
   updateDoc,
   deleteDoc,
@@ -34,6 +35,7 @@ const FIRESTORE_DB_ID = 'ai-studio-android-luminaai-b56decd0-dfb6-4290-89e6-09ab
 const GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta';
 
 const CURATED_MODELS = [
+  { id: 'gemini-helium', displayName: 'Gemini Helium', badge: 'Latest • 1M Context • Thinking', description: 'Fast, token-efficient everyday model for Combined Maths, Physics, Chemistry & coding.', supportsThinking: true, supportsSearch: false },
   { id: 'gemini-4-hydrogen', displayName: 'Gemini 4 Hydrogen', badge: 'Flagship • 5 RPM • 20 RPD', description: 'Next-gen Gemini 4 reasoning for Combined Maths, Physics & Chemistry.', supportsThinking: true, supportsSearch: false },
   { id: 'gemini-3.8-flash', displayName: 'Gemini 3.8 Flash', badge: 'Flash • 5 RPM • 20 RPD', description: 'High-precision multimodal Gemini 3.8 Flash with deep thinking.', supportsThinking: true, supportsSearch: false },
   { id: 'gemini-3.6-flash', displayName: 'Gemini 3.6 Flash', badge: 'Flash • 5 RPM • 20 RPD', description: 'Fast STEM problem solving, derivations, and diagram generation.', supportsThinking: true, supportsSearch: false },
@@ -95,6 +97,8 @@ const state = {
   unsubConvs: null,
   unsubMsgs: null,
   svgZoom: 1,
+  shareId: new URLSearchParams(window.location.search).get('share')?.trim() || null,
+  sharedAnswerText: '',
 };
 
 // Firebase initialization
@@ -140,12 +144,169 @@ function applyTheme() {
 window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
 
 function switchView(viewId) {
-  ['view-auth', 'view-setup', 'view-chat'].forEach((v) => {
+  ['view-auth', 'view-share', 'view-setup', 'view-chat'].forEach((v) => {
     $(v).classList.toggle('hidden', v !== viewId);
   });
 }
 
+function exitShareViewToApp() {
+  state.shareId = null;
+  const cleanUrl = new URL(window.location.href);
+  cleanUrl.searchParams.delete('share');
+  window.history.replaceState({}, '', cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
+  renderRouting();
+}
+
+function formatShareTimestamp(ts) {
+  if (!ts) return '';
+  try {
+    const d = typeof ts.toDate === 'function' ? ts.toDate() : new Date(ts);
+    if (Number.isNaN(d.getTime())) return '';
+    return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+  } catch {
+    return '';
+  }
+}
+
+async function loadAndRenderSharedAnswer(shareId) {
+  switchView('view-share');
+  $('share-loading').classList.remove('hidden');
+  $('share-error').classList.add('hidden');
+  $('share-content').classList.add('hidden');
+
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(shareId)) {
+    $('share-loading').classList.add('hidden');
+    $('share-error').classList.remove('hidden');
+    $('share-error-title').textContent = 'Invalid share link';
+    $('share-error-desc').textContent = 'This NEXORA link looks malformed or incomplete.';
+    return;
+  }
+
+  if (!db) {
+    $('share-loading').classList.add('hidden');
+    $('share-error').classList.remove('hidden');
+    $('share-error-title').textContent = 'Unable to connect';
+    $('share-error-desc').textContent = 'Could not reach Firebase to load this shared solution. Please check your connection and reload.';
+    return;
+  }
+
+  try {
+    const snap = await getDoc(doc(db, 'shared_answers', shareId));
+    if (!snap.exists()) {
+      $('share-loading').classList.add('hidden');
+      $('share-error').classList.remove('hidden');
+      $('share-error-title').textContent = 'Solution not found';
+      $('share-error-desc').textContent = 'This shared link may have been deleted by its owner or has not finished syncing yet.';
+      return;
+    }
+
+    const data = snap.data() || {};
+    const title = String(data.title || 'NEXORA Solution');
+    const question = String(data.question || '').trim();
+    const answer = String(data.answer || '');
+    const modelId = String(data.modelId || 'gemini-helium');
+    const modelInfo = CURATED_MODELS.find((m) => m.id === modelId);
+    const citations = Array.isArray(data.citations) ? data.citations : [];
+
+    document.title = `${title.slice(0, 60)} — NEXORA`;
+    state.sharedAnswerText = answer;
+
+    if (question) {
+      $('share-question-text').textContent = question;
+      $('share-question-card').classList.remove('hidden');
+    } else {
+      $('share-question-card').classList.add('hidden');
+    }
+
+    $('share-model-badge').textContent = `✦ ${modelInfo ? modelInfo.displayName : modelId}`;
+    $('share-date-label').textContent = formatShareTimestamp(data.createdAt);
+
+    const renderBody = () => {
+      renderRichMarkdownInto($('share-answer-body'), answer);
+    };
+    renderBody();
+    // KaTeX scripts load with defer; re-render once loaded if needed.
+    if (!window.renderMathInElement) {
+      window.addEventListener('load', renderBody, { once: true });
+    }
+
+    const citesEl = $('share-citations');
+    citesEl.innerHTML = '';
+    if (citations.length) {
+      citations.forEach((c) => {
+        if (!c?.uri) return;
+        const a = document.createElement('a');
+        a.href = c.uri;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        a.className = 'glass-pill';
+        a.style.padding = '5px 10px';
+        a.style.fontSize = '0.75rem';
+        a.style.textDecoration = 'none';
+        a.style.color = 'var(--text-primary)';
+        a.textContent = `🌐 ${(c.title || c.uri).slice(0, 38)}`;
+        citesEl.appendChild(a);
+      });
+      citesEl.classList.remove('hidden');
+    } else {
+      citesEl.classList.add('hidden');
+    }
+
+    $('share-loading').classList.add('hidden');
+    $('share-content').classList.remove('hidden');
+  } catch (err) {
+    console.warn('Share load error:', err);
+    $('share-loading').classList.add('hidden');
+    $('share-error').classList.remove('hidden');
+    $('share-error-title').textContent = 'Could not load solution';
+    $('share-error-desc').textContent = err?.code === 'permission-denied'
+      ? 'Shared answers rules are not published in Firebase Console yet.'
+      : 'Please check your internet connection and try again.';
+  }
+}
+
+async function createAndShareWebAnswer(message, questionText) {
+  if (!db || !state.user) {
+    showToast('Sign in with Google to create shareable links');
+    return;
+  }
+  const safeAnswer = String(message.text || '').trim().slice(0, 100000);
+  if (!safeAnswer) return;
+  const safeQuestion = String(questionText || '').trim().slice(0, 20000);
+  const safeTitle = (safeQuestion || safeAnswer).replace(/\n/g, ' ').trim().slice(0, 140) || 'NEXORA Solution';
+  const shareId = `shr_${crypto.randomUUID().replace(/-/g, '')}`;
+  const payload = {
+    ownerId: state.user.uid,
+    title: safeTitle,
+    question: safeQuestion,
+    answer: safeAnswer,
+    modelId: String(message.modelId || 'gemini-helium').slice(0, 100),
+    createdAt: serverTimestamp(),
+  };
+  if (Array.isArray(message.citations) && message.citations.length) {
+    payload.citations = message.citations.slice(0, 25).map((c) => ({
+      title: String(c.title || '').slice(0, 300),
+      uri: String(c.uri || '').slice(0, 2000),
+    }));
+  }
+  await setDoc(doc(db, 'shared_answers', shareId), payload);
+  const shareUrl = `https://era-editz-17.github.io/apk-portfolio/web/?share=${shareId}`;
+  const shareText = `${safeTitle.slice(0, 90)}\n\nView full math, diagrams & solution on NEXORA:\n${shareUrl}\n\nGet the Android app:\nhttps://era-editz-17.github.io/apk-portfolio/`;
+  if (navigator.share) {
+    try {
+      await navigator.share({ title: safeTitle, text: shareText });
+      return;
+    } catch {}
+  }
+  await navigator.clipboard?.writeText(shareUrl);
+  showToast('🔗 Share link copied to clipboard!', 3200);
+}
+
 function renderRouting() {
+  if (state.shareId) {
+    switchView('view-share');
+    return;
+  }
   if (!state.user && !state.localMode) {
     switchView('view-auth');
     return;
@@ -184,22 +345,22 @@ function updateActiveModelLabel() {
 function renderCapabilities() {
   const model = getActiveModel();
   const isGemma = model.id.toLowerCase().includes('gemma');
-  const thinkingSupported = !isGemma && !!model.supportsThinking;
-  const searchSupported = !isGemma && !!model.supportsSearch;
+  const canThink = !isGemma && !!model.supportsThinking;
+  const canSearch = !isGemma && !!model.supportsSearch;
 
-  const thinkingPill = $('pill-thinking');
-  thinkingPill.disabled = !thinkingSupported;
-  thinkingPill.classList.toggle('active', thinkingSupported && state.thinking);
-  thinkingPill.title = thinkingSupported
-    ? 'Toggle Thinking traces'
-    : `Thinking is not supported on ${model.displayName}`;
+  const thinkPill = $('pill-thinking');
+  if (thinkPill) {
+    thinkPill.disabled = !canThink;
+    thinkPill.classList.toggle('active', canThink && state.thinking);
+    thinkPill.title = canThink ? 'Toggle deep reasoning' : `Not supported on ${model.displayName}`;
+  }
 
   const searchPill = $('pill-search');
-  searchPill.disabled = !searchSupported;
-  searchPill.classList.toggle('active', searchSupported && state.search);
-  searchPill.title = searchSupported
-    ? 'Toggle Google Search grounding'
-    : 'Google Search grounding is supported on Gemini 2.5 models';
+  if (searchPill) {
+    searchPill.disabled = !canSearch;
+    searchPill.classList.toggle('active', canSearch && state.search);
+    searchPill.title = canSearch ? 'Toggle Google Search grounding' : `Not supported on ${model.displayName}`;
+  }
 }
 
 // iOS Safari Standalone Detection
@@ -332,10 +493,7 @@ async function verifyAndRefreshModels(apiKey, silent = false) {
       localStorage.setItem(LS_MODEL, match.id);
     }
   }
-  if (!silent) {
-    updateActiveModelLabel();
-    renderCapabilities();
-  }
+  if (!silent) updateActiveModelLabel();
   return state.models.length;
 }
 
@@ -673,7 +831,6 @@ function renderConversations() {
         state.selectedModel = c.modelId;
         localStorage.setItem(LS_MODEL, c.modelId);
         updateActiveModelLabel();
-        renderCapabilities();
       }
       if (state.user && db) {
         subscribeMessages(state.user.uid, c.id);
@@ -898,176 +1055,14 @@ $('btn-svg-reset').onclick = () => {
 $('btn-svg-close').onclick = () => $('modal-svg').classList.add('hidden');
 
 // Render Messages
-let streamRafId = null;
-let pendingStreamTurn = null;
-let streamingBubbleEl = null;
-
-function isNearBottom(el, threshold = 120) {
-  return el.scrollHeight - el.scrollTop - el.clientHeight <= threshold;
-}
-
-function buildModelMessageEl(m) {
-  const bubble = document.createElement('div');
-  bubble.className = 'glass msg-model';
-  if (m.isStreaming) bubble.dataset.streaming = '1';
-
-  const modelName = (state.models.find((x) => x.id === m.modelId) || CURATED_MODELS[0]).displayName;
-  const head = document.createElement('div');
-  head.className = 'msg-header';
-  head.textContent = `✦ ${modelName}${m.isStreaming ? ' • Streaming' : ''}`;
-  bubble.appendChild(head);
-
-  if (m.thoughtSummary) {
-    const th = document.createElement('details');
-    th.className = 'thought-box';
-    if (m.isStreaming && !m.text) th.open = true;
-    th.innerHTML = `<summary style="cursor:pointer; font-weight:700; color:var(--accent-2);">🧠 Thought Process</summary><div class="thought-content" style="margin-top:6px; white-space:pre-wrap;">${escapeHtml(m.thoughtSummary)}</div>`;
-    bubble.appendChild(th);
-  }
-
-  const body = document.createElement('div');
-  body.className = 'msg-body';
-  if (m.text) {
-    renderRichMarkdownInto(body, m.text);
-  } else if (m.isStreaming) {
-    body.innerHTML = '<span class="muted-copy">Synthesizing response...</span>';
-  }
-  bubble.appendChild(body);
-
-  if (m.citations && m.citations.length) {
-    bubble.appendChild(buildCitationsEl(m.citations));
-  }
-
-  if (!m.isStreaming && m.text) {
-    const actions = document.createElement('div');
-    actions.style.display = 'flex';
-    actions.style.gap = '8px';
-    const copyBtn = document.createElement('button');
-    copyBtn.className = 'btn-text';
-    copyBtn.textContent = '📋 Copy';
-    copyBtn.onclick = () => {
-      navigator.clipboard?.writeText(m.text);
-      copyBtn.textContent = '✓ Copied';
-    };
-    const speakBtn = document.createElement('button');
-    speakBtn.className = 'btn-text';
-    speakBtn.textContent = '🔊 Read';
-    speakBtn.onclick = () => {
-      if (!('speechSynthesis' in window)) return;
-      window.speechSynthesis.cancel();
-      const u = new SpeechSynthesisUtterance(m.text.replace(/```[\s\S]*?```/g, 'Diagram omitted.'));
-      window.speechSynthesis.speak(u);
-    };
-    actions.appendChild(copyBtn);
-    actions.appendChild(speakBtn);
-    bubble.appendChild(actions);
-  }
-  return bubble;
-}
-
-function buildCitationsEl(citations) {
-  const cites = document.createElement('div');
-  cites.className = 'msg-citations';
-  cites.style.display = 'flex';
-  cites.style.flexWrap = 'wrap';
-  cites.style.gap = '6px';
-  citations.forEach((c) => {
-    const a = document.createElement('a');
-    a.href = c.uri;
-    a.target = '_blank';
-    a.rel = 'noopener noreferrer';
-    a.className = 'glass-pill';
-    a.style.padding = '5px 10px';
-    a.style.fontSize = '0.75rem';
-    a.style.textDecoration = 'none';
-    a.style.color = 'var(--text-primary)';
-    a.textContent = `🌐 ${(c.title || c.uri).slice(0, 34)}`;
-    cites.appendChild(a);
-  });
-  return cites;
-}
-
-function cancelPendingStreamRender() {
-  if (streamRafId !== null) {
-    cancelAnimationFrame(streamRafId);
-    streamRafId = null;
-  }
-  pendingStreamTurn = null;
-}
-
-function updateStreamingBubble(streamingTurn) {
-  const container = $('messages-inner');
-  const sc = $('messages-scroll');
-  const shouldScroll = isNearBottom(sc);
-
-  const welcome = container.querySelector('.empty-welcome');
-  if (welcome) welcome.remove();
-
-  if (!streamingBubbleEl || !container.contains(streamingBubbleEl)) {
-    streamingBubbleEl = buildModelMessageEl(streamingTurn);
-    container.appendChild(streamingBubbleEl);
-  } else {
-    const existingThought = streamingBubbleEl.querySelector('.thought-box');
-    const wasThoughtOpen = existingThought ? existingThought.open : null;
-    const thoughtContent = streamingBubbleEl.querySelector('.thought-content');
-
-    if (streamingTurn.thoughtSummary) {
-      if (!existingThought) {
-        const th = document.createElement('details');
-        th.className = 'thought-box';
-        th.open = !streamingTurn.text;
-        th.innerHTML = `<summary style="cursor:pointer; font-weight:700; color:var(--accent-2);">🧠 Thought Process</summary><div class="thought-content" style="margin-top:6px; white-space:pre-wrap;"></div>`;
-        th.querySelector('.thought-content').textContent = streamingTurn.thoughtSummary;
-        const body = streamingBubbleEl.querySelector('.msg-body');
-        streamingBubbleEl.insertBefore(th, body);
-      } else {
-        if (thoughtContent) thoughtContent.textContent = streamingTurn.thoughtSummary;
-        if (wasThoughtOpen !== null) existingThought.open = wasThoughtOpen;
-      }
-    }
-
-    const body = streamingBubbleEl.querySelector('.msg-body');
-    if (body) {
-      if (streamingTurn.text) {
-        renderRichMarkdownInto(body, streamingTurn.text);
-      } else {
-        body.innerHTML = '<span class="muted-copy">Synthesizing response...</span>';
-      }
-    }
-
-    const existingCites = streamingBubbleEl.querySelector('.msg-citations');
-    if (streamingTurn.citations && streamingTurn.citations.length) {
-      const nextCites = buildCitationsEl(streamingTurn.citations);
-      if (existingCites) existingCites.replaceWith(nextCites);
-      else streamingBubbleEl.appendChild(nextCites);
-    }
-  }
-
-  if (shouldScroll) sc.scrollTop = sc.scrollHeight;
-}
-
-function scheduleStreamingUpdate(streamingTurn) {
-  pendingStreamTurn = streamingTurn;
-  if (streamRafId !== null) return;
-  streamRafId = requestAnimationFrame(() => {
-    streamRafId = null;
-    if (pendingStreamTurn) {
-      const turn = pendingStreamTurn;
-      pendingStreamTurn = null;
-      updateStreamingBubble(turn);
-    }
-  });
-}
-
-function renderMessages() {
-  cancelPendingStreamRender();
-  streamingBubbleEl = null;
-
+function renderMessages(streamingTurn = null) {
   const container = $('messages-inner');
   container.innerHTML = '';
+  const all = [...state.messages];
+  if (streamingTurn) all.push(streamingTurn);
 
-  if (!state.messages.length) {
-    const model = getActiveModel();
+  if (!all.length) {
+    const model = state.models.find((m) => m.id === state.selectedModel) || CURATED_MODELS[0];
     const welcome = document.createElement('div');
     welcome.className = 'empty-welcome';
     welcome.innerHTML = `<img src="./assets/icon-512.png" alt="NEXORA" class="emblem" style="width:84px; height:84px;" />
@@ -1091,7 +1086,7 @@ function renderMessages() {
     return;
   }
 
-  state.messages.forEach((m) => {
+  all.forEach((m) => {
     if (m.role === 'user') {
       const wrap = document.createElement('div');
       wrap.className = 'msg-user-wrap';
@@ -1101,7 +1096,99 @@ function renderMessages() {
       wrap.appendChild(bubble);
       container.appendChild(wrap);
     } else {
-      container.appendChild(buildModelMessageEl(m));
+      const bubble = document.createElement('div');
+      bubble.className = 'glass msg-model';
+      const modelName = (state.models.find((x) => x.id === m.modelId) || CURATED_MODELS[0]).displayName;
+      const head = document.createElement('div');
+      head.className = 'msg-header';
+      head.textContent = `✦ ${modelName}${m.isStreaming ? ' • Streaming' : ''}`;
+      bubble.appendChild(head);
+
+      if (m.thoughtSummary) {
+        const th = document.createElement('details');
+        th.className = 'thought-box';
+        if (m.isStreaming && !m.text) th.open = true;
+        th.innerHTML = `<summary style="cursor:pointer; font-weight:700; color:var(--accent-2);">🧠 Thought Process</summary><div style="margin-top:6px; white-space:pre-wrap;">${escapeHtml(m.thoughtSummary)}</div>`;
+        bubble.appendChild(th);
+      }
+
+      const body = document.createElement('div');
+      body.className = 'msg-body';
+      if (m.text) {
+        renderRichMarkdownInto(body, m.text);
+      } else if (m.isStreaming) {
+        body.innerHTML = '<span class="muted-copy">Synthesizing response...</span>';
+      }
+      bubble.appendChild(body);
+
+      if (m.citations && m.citations.length) {
+        const cites = document.createElement('div');
+        cites.style.display = 'flex';
+        cites.style.flexWrap = 'wrap';
+        cites.style.gap = '6px';
+        m.citations.forEach((c) => {
+          const a = document.createElement('a');
+          a.href = c.uri;
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+          a.className = 'glass-pill';
+          a.style.padding = '5px 10px';
+          a.style.fontSize = '0.75rem';
+          a.style.textDecoration = 'none';
+          a.style.color = 'var(--text-primary)';
+          a.textContent = `🌐 ${(c.title || c.uri).slice(0, 34)}`;
+          cites.appendChild(a);
+        });
+        bubble.appendChild(cites);
+      }
+
+      if (!m.isStreaming && m.text) {
+        const actions = document.createElement('div');
+        actions.style.display = 'flex';
+        actions.style.gap = '8px';
+        const copyBtn = document.createElement('button');
+        copyBtn.className = 'btn-text';
+        copyBtn.textContent = '📋 Copy';
+        copyBtn.onclick = () => {
+          navigator.clipboard?.writeText(m.text);
+          copyBtn.textContent = '✓ Copied';
+        };
+        const speakBtn = document.createElement('button');
+        speakBtn.className = 'btn-text';
+        speakBtn.textContent = '🔊 Read';
+        speakBtn.onclick = () => {
+          if (!('speechSynthesis' in window)) return;
+          window.speechSynthesis.cancel();
+          const u = new SpeechSynthesisUtterance(m.text.replace(/```[\s\S]*?```/g, 'Diagram omitted.'));
+          window.speechSynthesis.speak(u);
+        };
+        const shareBtn = document.createElement('button');
+        shareBtn.className = 'btn-text';
+        shareBtn.textContent = '🔗 Share';
+        shareBtn.onclick = async () => {
+          const idx = all.indexOf(m);
+          const prevQ = idx > 0
+            ? [...all.slice(0, idx)].reverse().find((x) => x.role === 'user')?.text || ''
+            : '';
+          shareBtn.disabled = true;
+          shareBtn.textContent = '⏳ Sharing...';
+          try {
+            await createAndShareWebAnswer(m, prevQ);
+          } catch (err) {
+            showToast(`Could not share: ${err.message || 'Check connection'}`);
+          } finally {
+            shareBtn.disabled = false;
+            shareBtn.textContent = '🔗 Share';
+          }
+        };
+        actions.appendChild(copyBtn);
+        actions.appendChild(speakBtn);
+        if (state.user && db) {
+          actions.appendChild(shareBtn);
+        }
+        bubble.appendChild(actions);
+      }
+      container.appendChild(bubble);
     }
   });
 
@@ -1194,7 +1281,7 @@ async function sendPrompt() {
   let textBuf = '';
   let thoughtBuf = '';
   let citations = [];
-  const makeTurn = () => ({
+  const updateLive = () => renderMessages({
     role: 'model',
     text: textBuf,
     thoughtSummary: thoughtBuf,
@@ -1202,7 +1289,7 @@ async function sendPrompt() {
     citations,
     isStreaming: true,
   });
-  updateStreamingBubble(makeTurn());
+  updateLive();
 
   try {
     const isGemma = modelId.toLowerCase().includes('gemma');
@@ -1211,14 +1298,13 @@ async function sendPrompt() {
       if (evt.thought) thoughtBuf += evt.thought;
       if (evt.text) textBuf += evt.text;
       if (evt.citations) citations = evt.citations;
-      scheduleStreamingUpdate(makeTurn());
+      updateLive();
     });
   } catch (err) {
     if (err.name !== 'AbortError') {
       textBuf += `\n\n**Error:** ${err.message}`;
     }
   } finally {
-    cancelPendingStreamRender();
     state.streaming = false;
     $('btn-send').textContent = '↑';
     $('btn-send').classList.remove('stop');
@@ -1261,12 +1347,18 @@ async function runGeminiSse(modelId, modelObj, history, prompt, attachments, att
   if (!isGemma) {
     body.systemInstruction = { parts: [{ text: effectiveSystem }] };
     if (modelObj.supportsThinking) {
-      body.generationConfig = {
-        thinkingConfig: {
-          includeThoughts: state.thinking,
-          ...(state.thinking ? {} : { thinkingBudget: 0 }),
-        },
-      };
+      const lowerId = modelId.toLowerCase();
+      const thinkingConfig = { includeThoughts: state.thinking };
+      if (!state.thinking) {
+        if (lowerId.includes('helium')) {
+          thinkingConfig.thinkingLevel = 'minimal';
+        } else if (lowerId.includes('gemini-4')) {
+          thinkingConfig.thinkingLevel = 'low';
+        } else {
+          thinkingConfig.thinkingBudget = 0;
+        }
+      }
+      body.generationConfig = { thinkingConfig };
     }
     if (attachTools) {
       body.tools = [{ google_search: {} }];
@@ -1447,8 +1539,25 @@ $('btn-sign-out').onclick = () => {
   handleSignOut();
 };
 
+// Share View Actions
+$('btn-share-open-app').onclick = exitShareViewToApp;
+$('btn-share-error-open-app').onclick = exitShareViewToApp;
+$('btn-share-footer-web').onclick = exitShareViewToApp;
+$('btn-share-copy-answer').onclick = () => {
+  navigator.clipboard?.writeText(state.sharedAnswerText || '');
+  showToast('📋 Answer copied to clipboard!');
+};
+$('btn-share-copy-link').onclick = () => {
+  navigator.clipboard?.writeText(window.location.href);
+  showToast('🔗 Share link copied to clipboard!');
+};
+
 // Boot
 applyTheme();
 setupIosInstallHint();
-renderRouting();
-setTimeout(() => showToast('✨ Built by Era_editz', 3200), 500);
+if (state.shareId) {
+  loadAndRenderSharedAnswer(state.shareId);
+} else {
+  renderRouting();
+  setTimeout(() => showToast('✨ Built by Era_editz', 3200), 500);
+}
