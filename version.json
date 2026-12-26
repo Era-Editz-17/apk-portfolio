@@ -1,10 +1,10 @@
 {
-  "latestVersionCode": 1,
-  "latestVersionName": "1.0",
-  "apkUrl": "https://github.com/Era-Editz-17/apk-portfolio/releases/latest/download/NEXORA-release-v1.0.apk",
+  "latestVersionCode": 2,
+  "latestVersionName": "1.1",
+  "apkUrl": "https://github.com/Era-Editz-17/apk-portfolio/releases/latest/download/NEXORA-release-v1.1.apk",
   "downloadPageUrl": "https://era-editz-17.github.io/apk-portfolio/",
   "githubRepoUrl": "https://github.com/Era-Editz-17/apk-portfolio",
-  "releaseNotes": "Initial release of NEXORA (THINK. SOLVE. MASTER.). Multi-model Gemini support, offline KaTeX Sinhala rendering, and SVG diagrams.",
-  "publishedDate": "2026-11-16",
+  "releaseNotes": "Added Shareable Web Links for answers (live KaTeX math, Sinhala & zoomable SVG diagrams), Gemini Helium model, Interactions API migration, multi-image/file upload (up to 10 attachments, 15 MB limit) with thumbnails & EXIF rotation fix, and Android Share Menu integration. Now requires Android 10+.",
+  "publishedDate": "2026-12-26",
   "author": "Era_editz_17"
 }
